@@ -7,72 +7,119 @@ CREATED_AT:      2026.09.30
 CREATED_BY:      BYAMBADORJIIN BAYARJAVKHLAN
 """
 
-# libraries 
+# Libraries
 import numpy as np
 import cv2
 from pathlib import Path
 
-# Diretctories
-input_path =  Path("./input")
+# Directories
+input_path = Path("./input")
 output_path = Path("./output")
 
-# Global variables
+# Create output directory if it does not exist
+output_path.mkdir(parents=True, exist_ok=True)
 
-# PS: THETA PARAMETERS ARE TAKEN FROM PAPER
-#     NO REGRESSION IMPLEMENTED. SOON TO BE
-
+# CAP Parameters (taken from paper)
 THETA_1 = 0.121779
 THETA_2 = 0.959710
 THETA_3 = 0.780245
-depth_channels = {} # DARK CHANNELS DICTIONARY
 
-# Functions
+depth_channels = {}
+
+# Supported image formats
+IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".tif"}
+
+
 # === LOAD IMAGES === #
-def load_images(path: str) -> np.ndarray:
-    img = cv2.imread(path, cv2.IMREAD_COLOR)
+def load_images(path: Path) -> np.ndarray:
+
+    img = cv2.imread(str(path), cv2.IMREAD_COLOR)
 
     if img is None:
-        raise FileNotFoundError(f"Failed to load image at path: {path}")        
+        raise FileNotFoundError(
+            f"Failed to load image at path: {path}"
+        )
 
-    img = cv2.resize(img, (800,600), interpolation=cv2.INTER_LINEAR)
-    return img 
+    img = cv2.resize(
+        img,
+        (800, 600),
+        interpolation=cv2.INTER_LINEAR
+    )
 
-# === COLOR ATTENUATION PRIOR ALOGRITHM === #
-# PS: ONLY DEPTH SCENES ARE FOUND. 
-#     NO IMAGE RECOVERIES MADE DURING THIS PROCESS
+    return img
+
+
+# === COLOR ATTENUATION PRIOR ALGORITHM === #
+# Estimate scene depth only.
+# No image recovery is performed.
+
 def scene_depth(img: np.ndarray) -> np.ndarray:
+
+    # Convert BGR to HSV
     hsv_img = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
 
-    hsv_img = hsv_img[:, :, :2]
-    S_norm = hsv_img[:, :, 0] / 255.0
-    V_norm = hsv_img[:, :, 1] / 255.0
+    # Extract correct HSV channels
+    S = hsv_img[:, :, 1].astype(np.float32) / 255.0
+    V = hsv_img[:, :, 2].astype(np.float32) / 255.0
 
-    depth = THETA_1 + THETA_2 * V_norm - THETA_3 * S_norm
+    # CAP depth estimation
+    depth = THETA_1 + THETA_2 * V - THETA_3 * S
+
+    # Normalize depth to [0, 1]
     d_min = depth.min()
     d_max = depth.max()
 
     if d_max > d_min:
         d_norm = (depth - d_min) / (d_max - d_min)
     else:
-        d_norm = np.zeros_like(depth, dtype=np.float64)
+        d_norm = np.zeros_like(depth, dtype=np.float32)
 
-    return d_norm
+    return d_norm.astype(np.float32)
 
-# Iteration through files
-for file_path in input_path.iterdir():
-    if file_path.is_file():
+
+# === ITERATE THROUGH IMAGES === #
+
+if not input_path.exists():
+    raise FileNotFoundError(
+        f"Input directory does not exist: {input_path}"
+    )
+
+for file_path in sorted(input_path.iterdir()):
+
+    if file_path.is_file() and file_path.suffix.lower() in IMAGE_EXTENSIONS:
+
         print(f"Reading: {file_path.name}")
-        img = load_images(str(file_path))
-        sd = scene_depth(img)
-        depth_channels[file_path.name] = sd 
 
-        # DEBUG 
-        sd_display = sd * 255
-        sd_display = sd_display.astype(np.uint8)
-        cv2.imshow(f"{file_path.name}", sd)
-        cv2.waitKey(0)
-        cv2.destroyAllWindows()
+        try:
+            img = load_images(file_path)
 
-# Saving depth channels as .npy
-np.save(f"{output_path}/model_b_cap.npy", depth_channels)
-print("CAP Conversion done !")
+            # Estimate scene depth
+            sd = scene_depth(img)
+
+            # Store depth channel
+            depth_channels[file_path.name] = sd
+
+            # Convert depth to uint8 for visualization
+            sd_display = (sd * 255).astype(np.uint8)
+
+            # Display depth map
+            cv2.imshow(file_path.name, sd_display)
+            cv2.waitKey(0)
+            cv2.destroyAllWindows()
+
+        except Exception as e:
+            print(f"Error processing {file_path.name}: {e}")
+
+
+# === SAVE DEPTH CHANNELS === #
+
+output_file = output_path / "model_b_cap.npz"
+
+np.savez_compressed(
+    output_file,
+    **depth_channels
+)
+
+print(f"\nCAP Conversion done!")
+print(f"Processed images: {len(depth_channels)}")
+print(f"Saved to: {output_file}")
